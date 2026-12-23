@@ -24,6 +24,13 @@
   </p>
 </div>
 
+> [!NOTE]
+> **定制 Fork 与自定义汉化说明**
+>
+> - **定制来源**：本仓库是基于 `WhiteBr1ck/agy-powertools` 的定制 Fork，已将内置 Antigravity 中文界面汉化完整替换为个人维护的 [`KAIKAIKAISER/antigravity-zh-asar`](https://github.com/KAIKAIKAISER/antigravity-zh-asar) 汉化包（当前内置 `v2.42.0` 快照：6,062 条全量词条 + 857 条动态模板/ICU 规则）。
+> - **白名单规范**：保留 `Skill`/`Skills`、`Token`/`Tokens`、`LLM`/`LLMs`、`Prompt`/`Prompts`、`MCP`、`New`/`+ New`、`Notice`、`Note`、`High`/`Medium`/`Low`/`Fast`/`Turbo` 原文，并将 `Model`/`Models` 译为“模型”。
+> - **云端同步与防覆盖**：启动后后台每 6 小时自动静默检查并热更新云端最新 `zh-pack.json`（可通过环境变量 `AGY_DISABLE_ZH_PACK_SYNC=1` 关闭），也支持运行 `npm run sync:zh-pack` 手动拉取更新内置包；`project.json` 已指向本 Fork 仓库，不会在自动更新时被上游覆盖。
+
 <p align="center">
   <img src="docs/images/hero-workspace.png" alt="Agy Powertools 使用界面" width="100%" />
 </p>
