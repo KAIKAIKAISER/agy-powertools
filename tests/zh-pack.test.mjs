@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import vm from 'node:vm';
+import { JSDOM } from 'jsdom';
 import { loadBundledZhPack, loadZhPack, syncZhPackFromCloud, validateZhPack, zhPackCachePath } from '../lib/zh-pack.mjs';
 import { nativeSource, swarmI18nSource } from '../lib/native-host.mjs';
 import { collectPackage, validatePackage } from '../lib/package.mjs';
@@ -94,22 +95,23 @@ test('loadBundledZhPack returns valid bundled pack with expected schema and coun
   const pack = loadBundledZhPack();
   assert.ok(pack, 'bundled zh pack should be loaded');
   assert.equal(pack.schema, 1);
-  assert.equal(pack.entriesCount, 6062);
-  assert.equal(pack.templateRulesCount, 857);
+  assert.ok(pack.entriesCount > 6500, `expected > 6500 entries, got ${pack.entriesCount}`);
+  assert.ok(pack.templateRulesCount > 900, `expected > 900 template rules, got ${pack.templateRulesCount}`);
   assert.ok(Array.isArray(pack.whitelist) && pack.whitelist.length > 0);
   assert.equal(typeof pack.entries, 'object');
-  assert.equal(Object.keys(pack.entries).length, 6062);
+  assert.equal(Object.keys(pack.entries).length, pack.entriesCount);
   assert.ok(Array.isArray(pack.templateRules));
-  assert.equal(pack.templateRules.length, 857);
+  assert.equal(pack.templateRules.length, pack.templateRulesCount);
 });
 
 test('loadZhPack returns pack for zh-CN/zh-TW and null for non-Chinese languages', () => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-zh-pack-lang-'));
   try {
+    const bundled = loadBundledZhPack();
     const zhCn = loadZhPack(dir, 'zh-CN');
     const zhTw = loadZhPack(dir, 'zh-TW');
-    assert.ok(zhCn && zhCn.entriesCount === 6062);
-    assert.ok(zhTw && zhTw.entriesCount === 6062);
+    assert.ok(zhCn && zhCn.entriesCount === bundled.entriesCount);
+    assert.ok(zhTw && zhTw.entriesCount === bundled.entriesCount);
     for (const lang of ['en', 'ja', 'fr', 'de', 'ko', 'es']) {
       assert.equal(loadZhPack(dir, lang), null, `expected null for ${lang}`);
     }
@@ -374,6 +376,75 @@ test('native-i18n.js translates data-tooltip without mis-translating aria-label,
   assert.equal(tooltipEl1.getAttribute('data-tooltip'), 'Toggle Thumbnails');
   assert.equal(tooltipEl2.getAttribute('data-tooltip'), 'Zoom In');
   assert.deepEqual(resetParts.map(n => n.nodeValue), ['Reset (', '3', ' cleared)']);
+});
+
+test('native-i18n.js normalizes Unicode punctuation, translates slash commands/marketplace/Updated timestamps, and spares project-name while translating sidebar machine/offline meta', () => {
+  const dom = new JSDOM(`<!DOCTYPE html><body>
+    <button data-testid="project-header" data-project-label="Settings">
+      <span data-testid="project-header-name">Settings</span>
+      <span data-testid="project-header-machine">This computer</span>
+      <span data-testid="project-header-offline">· Offline</span>
+    </button>
+    <div id="extra">
+      <span id="updated">Updated 19:30</span>
+      <span id="ellipsis">Checking Remote Control…</span>
+      <span id="slash-a11y">Uses Chrome DevTools MCP for accessibility (a11y) debugging and auditing based on web.dev guidelines. Use when testing semantic HTML, ARIA labels, focus states, keyboard navigation, tap targets, and color contrast.</span>
+      <span id="mp-cat">Productivity</span>
+      <span id="mp-tpl">Plugins in Featured</span>
+    </div>
+  </body>`);
+  const { window } = dom;
+  const context = vm.createContext({
+    document: window.document,
+    NodeFilter: window.NodeFilter,
+    __agyToZhTw: toZhTw,
+    __agyInitialSettings: { language: 'zh-CN' },
+    __agyZhPack: loadBundledZhPack(),
+    MutationObserver: window.MutationObserver
+  });
+  vm.runInContext(nativeI18nSource, context);
+  const { t } = context.__agyI18n;
+
+  // Unicode ellipsis & smart apostrophe normalization
+  assert.notEqual(t('Checking Remote Control…', 'zh-CN'), 'Checking Remote Control…');
+  assert.notEqual(t('Working…', 'zh-CN'), 'Working…');
+  assert.notEqual(
+    t('Couldn’t verify this app with the host. Allow stays disabled — deny this request.', 'zh-CN'),
+    'Couldn’t verify this app with the host. Allow stays disabled — deny this request.'
+  );
+
+  // Updated HH:MM dynamic rule
+  assert.equal(t('Updated 19:30', 'zh-CN'), '更新于 19:30');
+  assert.equal(window.document.getElementById('updated').textContent, '更新于 19:30');
+
+  // Slash command descriptions (/a11y-debugging, /theme, /automation) & Marketplace
+  assert.match(window.document.getElementById('slash-a11y').textContent, /[\u4e00-\u9fff]/);
+  assert.match(window.document.getElementById('slash-a11y').textContent, /MCP/);
+  for (const cmdDesc of [
+    'Create, customize, and package UI theme plugins (color palettes, syntax highlighting, and optional Home and Chat wallpapers). Use when the user types /theme or asks to create, make, customize, change, tune, or fix a UI theme, restyle how the app looks, pick custom colors, or add a Home or Chat wallpaper. Don\'t use for general plugin lifecycle (use plugin) or styling standalone web apps.',
+    'Interactive guide to design, create, verify, and troubleshoot scheduled background automations. Use this skill when the user wants to create an automated or recurring scheduled task (e.g. "summarize my emails every morning", "every Monday send me a to-do list") or diagnose why an existing scheduled automation missed or failed to deliver. Also triggered by the /automation slash command.'
+  ]) {
+    const out = t(cmdDesc, 'zh-CN');
+    assert.match(out, /[\u4e00-\u9fff]/, `slash description should translate: ${cmdDesc.slice(0, 40)}`);
+  }
+  assert.equal(window.document.getElementById('mp-cat').textContent, '效率工具');
+  assert.equal(window.document.getElementById('mp-tpl').textContent, 'Featured 中的插件');
+  assert.equal(t('Marketplaces', 'zh-CN'), '插件市场');
+
+  // Sidebar project-header: project-name stays untouched while machine & offline translate cleanly
+  const projName = window.document.querySelector('[data-testid="project-header-name"]');
+  const projMachine = window.document.querySelector('[data-testid="project-header-machine"]');
+  const projOffline = window.document.querySelector('[data-testid="project-header-offline"]');
+  assert.equal(projName.textContent, 'Settings', 'project-header-name inside [data-project-label] must stay untranslated');
+  assert.equal(projMachine.textContent, '此计算机');
+  assert.equal(projOffline.textContent, '· 离线');
+
+  // Clean restore on switching to 'en'
+  context.__agyLocalization.apply('en', false);
+  assert.equal(projName.textContent, 'Settings');
+  assert.equal(projMachine.textContent, 'This computer');
+  assert.equal(projOffline.textContent, '· Offline');
+  assert.equal(window.document.getElementById('updated').textContent, 'Updated 19:30');
 });
 
 test('collectPackage and validatePackage include zh-pack runtime, bundled data, and sync script', () => {
